@@ -19,12 +19,13 @@ use crate::index::field_index::full_text_index::{Bm25Accept, Bm25Params};
 use crate::index::query_optimization::resolved_points::check_resolved_points;
 use crate::index::{PayloadIndexRead, VectorIndexRead};
 use crate::payload_storage::PayloadStorageRead;
+use crate::payload_storage::partial_payload::payload_fields_from_bytes;
 use crate::segment::read_view::SegmentReadView;
 use crate::segment::vector_data_read::VectorDataRead;
 use crate::types::{
-    ExtendedPointId, Filter, Payload, PayloadKeyTypeRef, PointAtOffset, PointIdType, RawPayload,
-    ScoredPoint, ScoredPointLocation, SearchParams, VectorName, VectorNameBuf, WithPayload,
-    WithVector,
+    ExtendedPointId, Filter, Payload, PayloadKeyTypeRef, PayloadSelector, PointAtOffset,
+    PointIdType, RawPayload, ScoredPoint, ScoredPointLocation, SearchParams, VectorName,
+    VectorNameBuf, WithPayload, WithVector,
 };
 
 impl<'s, TIdT, TPI, TPS, TVD> SegmentReadView<'s, TIdT, TPI, TPS, TVD>
@@ -252,6 +253,23 @@ where
 
         let mut payloads = Vec::with_capacity(resolved_ids.len());
         let point_offsets = resolved_keys(resolved_ids, resolved_offsets, is_stopped);
+
+        // An include selector keeps only the top-level keys its paths start with,
+        // so the other keys need no parsing.
+        if let Some(selector @ PayloadSelector::Include(include)) = &with_payload.payload_selector {
+            let fields: SmallVec<[&str; 4]> = include
+                .include
+                .iter()
+                .map(|path| path.first_key.as_str())
+                .collect();
+            self.read_payloads_raw::<Random, _>(point_offsets, |point_id, bytes| {
+                check_stopped(is_stopped)?;
+                let payload = payload_fields_from_bytes(bytes, &fields)?;
+                payloads.push((point_id, selector.process(payload)));
+                Ok(())
+            })?;
+            return Ok(payloads);
+        }
 
         self.read_payloads::<Random, _>(point_offsets, |point_id, payload| {
             check_stopped(is_stopped)?;

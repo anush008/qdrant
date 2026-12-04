@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 
 use ahash::AHashSet;
 use common::ambient;
+use common::types::DeferredBehavior;
 use fs_err as fs;
 use itertools::Itertools;
 use segment::common::operation_error::OperationError;
@@ -14,9 +15,14 @@ use segment::data_types::vectors::{
 use segment::entry::StorageSegmentEntry as _;
 use segment::entry::entry_point::{NonAppendableSegmentEntry as _, ReadSegmentEntry, SegmentEntry};
 use segment::fixtures::index_fixtures::random_vector;
+use segment::json_path::JsonPath;
+use segment::payload_json;
 use segment::segment_constructor::simple_segment_constructor::build_simple_segment;
 use segment::segment_constructor::{load_segment, normalize_segment_dir};
-use segment::types::{Condition, Distance, Filter, SearchParams, SegmentType, WithPayload};
+use segment::types::{
+    Condition, Distance, Filter, PayloadSelector, PointIdType, SearchParams, SegmentType,
+    WithPayload, WithPayloadInterface,
+};
 use tempfile::{Builder, TempDir};
 use uuid::Uuid;
 
@@ -384,4 +390,64 @@ fn test_plain_search_top_zero() {
             None,
         )
         .unwrap();
+}
+
+/// Retrieve with a field list returns the stored payload trimmed by the include selector,
+/// with the keys in the same order.
+#[test]
+fn test_retrieve_with_payload_fields() {
+    let dir = Builder::new().prefix("segment_dir").tempdir().unwrap();
+    let _scope = ambient::test_guard();
+    let mut segment = build_simple_segment(dir.path(), 4, Distance::Dot).unwrap();
+
+    let payloads = [
+        Some(
+            payload_json! {"z": 0, "b": {"c": [1, 2], "d": "x"}, "e": [{"f": 1, "g": 2}, {"f": 3}], "a": 1},
+        ),
+        Some(payload_json! {"b": null, "e": "text", "a": [true]}),
+        Some(payload_json! {}),
+        None,
+    ];
+    let ids: Vec<PointIdType> = (0..payloads.len() as u64).map(PointIdType::from).collect();
+    for (&id, payload) in ids.iter().zip(&payloads) {
+        segment
+            .upsert_point(1, id, only_default_vector(&[1.0; 4]))
+            .unwrap();
+        if let Some(payload) = payload {
+            segment.set_full_payload(1, id, payload).unwrap();
+        }
+    }
+
+    let is_stopped = AtomicBool::new(false);
+    let retrieve = |with_payload: WithPayload| {
+        segment
+            .retrieve(
+                &ids,
+                &with_payload,
+                &false.into(),
+                &is_stopped,
+                DeferredBehavior::VisibleOnly,
+            )
+            .unwrap()
+    };
+    let full = retrieve(WithPayload::from(true));
+
+    let field_lists = [
+        &[][..],
+        &["a"],
+        &["e[].f", "a"],
+        &["b.c", "z", "missing"],
+        &["b.d", "b"],
+    ];
+    for fields in field_lists {
+        let paths: Vec<_> = fields.iter().map(|field| JsonPath::new(field)).collect();
+        let selector = PayloadSelector::new_include(paths.clone());
+        let records = retrieve(WithPayload::from(WithPayloadInterface::Fields(paths)));
+
+        for id in &ids {
+            let expected = selector.process(full[id].payload.clone().unwrap());
+            let payload = records[id].payload.as_ref().unwrap();
+            assert!(payload.0.iter().eq(&expected.0), "{fields:?} {id:?}");
+        }
+    }
 }
