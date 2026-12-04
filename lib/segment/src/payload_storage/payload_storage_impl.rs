@@ -13,7 +13,9 @@ use serde_json::Value;
 use crate::common::Flusher;
 use crate::common::operation_error::{OperationError, OperationResult};
 use crate::json_path::JsonPath;
-use crate::payload_storage::partial_payload::payload_field_from_bytes;
+use crate::payload_storage::partial_payload::{
+    payload_field_from_bytes, payload_fields_from_bytes,
+};
 use crate::payload_storage::{PayloadStorage, PayloadStorageRead};
 use crate::types::{OwnedPayloadRef, Payload, PayloadKeyTypeRef};
 
@@ -194,6 +196,17 @@ where
         F: FnMut(PointOffsetType, &Payload) -> OperationResult<bool>,
     {
         self.storage.iter(
+            |point_id, payload| callback(point_id, &payload),
+            HwMetric::PayloadIoRead,
+        )
+    }
+
+    fn iter_field<F>(&self, field: &str, mut callback: F) -> OperationResult<()>
+    where
+        F: FnMut(PointOffsetType, &Payload) -> OperationResult<bool>,
+    {
+        self.storage.iter_with(
+            |bytes| payload_fields_from_bytes(Some(bytes), &[field]),
             |point_id, payload| callback(point_id, &payload),
             HwMetric::PayloadIoRead,
         )

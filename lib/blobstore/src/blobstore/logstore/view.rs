@@ -219,15 +219,16 @@ impl<'a, V: Blob, S: UniversalRead, T: TrackerRead> LogstoreView<'a, V, S, T> {
     ///
     /// Return `false` from the callback to stop iteration early. Returns whether iteration should
     /// continue.
-    pub(crate) fn iter_range<F, E>(
+    pub(crate) fn iter_range<R, F, E>(
         &self,
         point_offsets: std::ops::Range<PointOffset>,
-        batch: &mut Vec<(PointOffset, V)>,
+        batch: &mut Vec<(PointOffset, R)>,
+        decode: &impl Fn(&[u8]) -> Result<R, E>,
         callback: F,
         hw_metric: HwMetric,
     ) -> Result<bool, E>
     where
-        F: FnMut(PointOffset, V) -> Result<bool, E>,
+        F: FnMut(PointOffset, R) -> Result<bool, E>,
         E: From<BlobstoreError>,
     {
         let start = point_offsets.start;
@@ -253,7 +254,7 @@ impl<'a, V: Blob, S: UniversalRead, T: TrackerRead> LogstoreView<'a, V, S, T> {
                         hw_metric.bump(bytes.len());
 
                         let decompressed = self.config.compression.decompress(bytes)?;
-                        batch.push((point_offset, V::from_bytes(&decompressed)?));
+                        batch.push((point_offset, decode(&decompressed)?));
                         Ok(true)
                     },
                 )?;

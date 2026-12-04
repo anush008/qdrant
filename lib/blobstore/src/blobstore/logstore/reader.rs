@@ -208,6 +208,7 @@ impl<V: Blob, S: UniversalRead, T: TrackerRead> LogstoreReader<V, S, T> {
             if !view.iter_range(
                 current_offset..end_offset,
                 &mut batch,
+                &|bytes| Ok(V::from_bytes(bytes)?),
                 &mut callback,
                 hw_metric,
             )? {

@@ -5,7 +5,7 @@ use serde::de::{Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAcces
 use serde_json::{Map, Value};
 
 use crate::common::operation_error::{OperationError, OperationResult};
-use crate::types::OwnedPayloadRef;
+use crate::types::{OwnedPayloadRef, Payload};
 
 /// Payload holding only the top-level `field` of a stored payload, given in its JSON encoding.
 ///
@@ -14,28 +14,39 @@ pub fn payload_field_from_bytes(
     bytes: Option<&[u8]>,
     field: &str,
 ) -> OperationResult<OwnedPayloadRef<'static>> {
+    let Payload(fields) = payload_fields_from_bytes(bytes, &[field])?;
+    Ok(OwnedPayloadRef::from(fields))
+}
+
+/// Payload holding only the top-level `fields` of a stored payload, given in its JSON encoding.
+///
+/// A point without stored payload (`None`) reads as an empty payload.
+pub fn payload_fields_from_bytes(
+    bytes: Option<&[u8]>,
+    fields: &[&str],
+) -> OperationResult<Payload> {
     let fields = match bytes {
-        Some(bytes) => parse_payload_field(bytes, field).map_err(|err| {
+        Some(bytes) => parse_payload_fields(bytes, fields).map_err(|err| {
             OperationError::service_error(format!("Failed to deserialize payload: {err}"))
         })?,
         None => Map::new(),
     };
-    Ok(OwnedPayloadRef::from(fields))
+    Ok(Payload(fields))
 }
 
-/// Parse only the top-level `field` of a JSON object payload.
+/// Parse only the top-level `fields` of a JSON object payload.
 ///
 /// The other values are scanned but not materialized, which skips their allocations.
-fn parse_payload_field(bytes: &[u8], field: &str) -> serde_json::Result<Map<String, Value>> {
+fn parse_payload_fields(bytes: &[u8], fields: &[&str]) -> serde_json::Result<Map<String, Value>> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let map = FieldSeed(field).deserialize(&mut deserializer)?;
+    let map = FieldsSeed(fields).deserialize(&mut deserializer)?;
     deserializer.end()?;
     Ok(map)
 }
 
-struct FieldSeed<'f>(&'f str);
+struct FieldsSeed<'f>(&'f [&'f str]);
 
-impl<'de> DeserializeSeed<'de> for FieldSeed<'_> {
+impl<'de> DeserializeSeed<'de> for FieldsSeed<'_> {
     type Value = Map<String, Value>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
@@ -43,7 +54,7 @@ impl<'de> DeserializeSeed<'de> for FieldSeed<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for FieldSeed<'_> {
+impl<'de> Visitor<'de> for FieldsSeed<'_> {
     type Value = Map<String, Value>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
@@ -53,7 +64,7 @@ impl<'de> Visitor<'de> for FieldSeed<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut fields = Map::new();
         while let Some(Key(key)) = map.next_key()? {
-            if key == self.0 {
+            if self.0.contains(&key.as_ref()) {
                 // Same as a full parse: the last duplicate wins
                 fields.insert(key.into_owned(), map.next_value()?);
             } else {
@@ -105,9 +116,31 @@ mod tests {
         let full: Map<String, Value> = serde_json::from_slice(json).unwrap();
 
         for field in ["a", "bA", "c", "missing"] {
-            let partial = parse_payload_field(json, field).unwrap();
+            let partial = parse_payload_fields(json, &[field]).unwrap();
             assert_eq!(partial.get(field), full.get(field), "{field}");
             assert!(partial.len() <= 1);
+        }
+    }
+
+    /// Several fields keep the order and values of a full parse.
+    #[test]
+    fn keeps_only_the_fields() {
+        let json = br#"{"a": [1, {"x": "y"}], "bA": 2, "c": {"d": null}, "bA": 3, "e": "f"}"#;
+        let full: Map<String, Value> = serde_json::from_slice(json).unwrap();
+
+        for fields in [
+            &[][..],
+            &["e", "a"],
+            &["bA", "missing"],
+            &["c", "bA", "a", "e"],
+        ] {
+            let partial = parse_payload_fields(json, fields).unwrap();
+            let expected: Map<String, Value> = full
+                .iter()
+                .filter(|(key, _)| fields.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            assert!(partial.iter().eq(&expected), "{fields:?}");
         }
     }
 
@@ -144,7 +177,7 @@ mod tests {
 
         for (path, expect_found) in cases {
             let path: JsonPath = path.parse().unwrap_or_else(|()| panic!("bad path {path}"));
-            let partial = parse_payload_field(json, &path.first_key).unwrap();
+            let partial = parse_payload_fields(json, &[path.first_key.as_str()]).unwrap();
 
             let from_partial = path.value_get(&partial);
             assert_eq!(from_partial, path.value_get(&full), "{path}");
@@ -153,7 +186,7 @@ mod tests {
         }
 
         // Duplicate written with an escape: the last value wins, like a full parse
-        let partial = parse_payload_field(json, "a.b").unwrap();
+        let partial = parse_payload_fields(json, &["a.b"]).unwrap();
         assert_eq!(partial["a.b"], serde_json::json!({"c": 2}));
     }
 
@@ -211,7 +244,7 @@ mod tests {
 
         for (path, expected_count) in cases {
             let path: JsonPath = path.parse().unwrap_or_else(|()| panic!("bad path {path}"));
-            let partial = parse_payload_field(json, &path.first_key).unwrap();
+            let partial = parse_payload_fields(json, &[path.first_key.as_str()]).unwrap();
 
             let from_partial = path.value_get(&partial);
             assert_eq!(from_partial, path.value_get(&full), "{path}");
@@ -222,7 +255,7 @@ mod tests {
         // Spot-check values, to tell the last `a` from the first one and from `b`
         let get = |path: &str| {
             let path: JsonPath = path.parse().unwrap();
-            let partial = parse_payload_field(json, &path.first_key).unwrap();
+            let partial = parse_payload_fields(json, &[path.first_key.as_str()]).unwrap();
             path.value_get(&partial)
                 .into_iter()
                 .cloned()
@@ -238,8 +271,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_json() {
-        assert!(parse_payload_field(br#"{"a": 1"#, "a").is_err());
-        assert!(parse_payload_field(br#"{"a": 1} x"#, "a").is_err());
-        assert!(parse_payload_field(b"[1]", "a").is_err());
+        assert!(parse_payload_fields(br#"{"a": 1"#, &["a"]).is_err());
+        assert!(parse_payload_fields(br#"{"a": 1} x"#, &["a"]).is_err());
+        assert!(parse_payload_fields(b"[1]", &["a"]).is_err());
     }
 }

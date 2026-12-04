@@ -75,6 +75,15 @@ pub trait PayloadStorageRead {
     where
         F: FnMut(PointOffsetType, &Payload) -> OperationResult<bool>;
 
+    /// Like [`Self::iter`], but the payloads may hold only their top-level `field`.
+    fn iter_field<F>(&self, field: &str, callback: F) -> OperationResult<()>
+    where
+        F: FnMut(PointOffsetType, &Payload) -> OperationResult<bool>,
+    {
+        let _ = field;
+        self.iter(callback)
+    }
+
     /// Return storage size in bytes
     fn get_storage_size_bytes(&self) -> OperationResult<usize>;
 

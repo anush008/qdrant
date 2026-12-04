@@ -453,9 +453,24 @@ where
     /// Iterate over all values and execute callback for each one. Missing values are skipped.
     ///
     /// Return `false` from the callback to stop iteration early.
-    pub(super) fn iter<F, E>(&self, mut callback: F, hw_metric: HwMetric) -> Result<(), E>
+    pub(super) fn iter<F, E>(&self, callback: F, hw_metric: HwMetric) -> Result<(), E>
     where
         F: FnMut(PointOffset, V) -> Result<bool, E>,
+        E: From<BlobstoreError>,
+    {
+        self.iter_with(|bytes| Ok(V::from_bytes(bytes)?), callback, hw_metric)
+    }
+
+    /// Like [`Self::iter`], but decodes each value with `decode`.
+    pub(super) fn iter_with<T, D, F, E>(
+        &self,
+        decode: D,
+        mut callback: F,
+        hw_metric: HwMetric,
+    ) -> Result<(), E>
+    where
+        D: Fn(&[u8]) -> Result<T, E>,
+        F: FnMut(PointOffset, T) -> Result<bool, E>,
         E: From<BlobstoreError>,
     {
         let mut batch = Vec::new();
@@ -484,6 +499,7 @@ where
                 should_continue = view.iter_range(
                     current_offset..end_offset,
                     &mut batch,
+                    &decode,
                     &mut callback,
                     hw_metric,
                 )?;

@@ -536,9 +536,24 @@ where
     /// one. Missing values are skipped.
     ///
     /// Return `false` from the callback to stop iteration early.
-    pub(super) fn iter<F, E>(&self, mut callback: F, hw_metric: HwMetric) -> Result<(), E>
+    pub(super) fn iter<F, E>(&self, callback: F, hw_metric: HwMetric) -> Result<(), E>
     where
         F: FnMut(PointOffset, V) -> Result<bool, E>,
+        E: From<BlobstoreError>,
+    {
+        self.iter_with(|bytes| Ok(V::from_bytes(bytes)?), callback, hw_metric)
+    }
+
+    /// Like [`Self::iter`], but decodes each value with `decode`.
+    pub(super) fn iter_with<T, D, F, E>(
+        &self,
+        decode: D,
+        mut callback: F,
+        hw_metric: HwMetric,
+    ) -> Result<(), E>
+    where
+        D: Fn(&[u8]) -> Result<T, E>,
+        F: FnMut(PointOffset, T) -> Result<bool, E>,
         E: From<BlobstoreError>,
     {
         let mut current_offset = 0;
@@ -569,10 +584,12 @@ where
                 should_continue = iter_batch_in_order(
                     &mut batch,
                     |batch| {
-                        view.read_values::<Sequential, _, _>(
+                        view.read_values_bytes::<Sequential, _, _>(
                             point_offsets,
-                            |_, point_offset, value| -> Result<_, E> {
-                                batch.extend(value.map(|value| (point_offset, value)));
+                            |_, point_offset, bytes| -> Result<_, E> {
+                                if let Some(bytes) = bytes {
+                                    batch.push((point_offset, decode(bytes)?));
+                                }
                                 Ok(true)
                             },
                             Some(hw_metric),

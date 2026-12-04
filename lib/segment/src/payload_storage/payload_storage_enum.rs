@@ -146,6 +146,19 @@ impl PayloadStorageRead for PayloadStorageEnum {
         }
     }
 
+    fn iter_field<F>(&self, field: &str, callback: F) -> OperationResult<()>
+    where
+        F: FnMut(PointOffsetType, &Payload) -> OperationResult<bool>,
+    {
+        match self {
+            #[cfg(feature = "testing")]
+            PayloadStorageEnum::InMemory(s) => s.iter_field(field, callback),
+            PayloadStorageEnum::Mmap(s) => s.iter_field(field, callback),
+            #[cfg(target_os = "linux")]
+            PayloadStorageEnum::IoUring(s) => s.iter_field(field, callback),
+        }
+    }
+
     fn get_storage_size_bytes(&self) -> OperationResult<usize> {
         match self {
             #[cfg(feature = "testing")]

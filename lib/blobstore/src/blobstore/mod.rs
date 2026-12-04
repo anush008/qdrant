@@ -433,6 +433,25 @@ where
             BlobstoreInner::Logstore(storage) => storage.iter(callback, hw_metric),
         }
     }
+
+    /// Like [`Self::iter`], but decodes each value with `decode` instead of
+    /// [`Blob::from_bytes`], for callers that need only part of a value.
+    pub fn iter_with<T, D, F, E>(
+        &self,
+        decode: D,
+        callback: F,
+        hw_metric: HwMetric,
+    ) -> Result<(), E>
+    where
+        D: Fn(&[u8]) -> Result<T, E>,
+        F: FnMut(PointOffset, T) -> Result<bool, E>,
+        E: From<BlobstoreError>,
+    {
+        match &self.inner {
+            BlobstoreInner::Gridstore(storage) => storage.iter_with(decode, callback, hw_metric),
+            BlobstoreInner::Logstore(storage) => storage.iter_with(decode, callback, hw_metric),
+        }
+    }
 }
 
 impl<V, S: UniversalWrite + UniversalAppend + 'static> Blobstore<V, S> {

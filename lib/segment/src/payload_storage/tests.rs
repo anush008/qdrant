@@ -3,10 +3,13 @@ use std::path::Path;
 use common::ambient;
 use common::universal_io::MmapFile;
 use rstest::rstest;
+use serde_json::Value;
 
-use super::PayloadStorage;
 use super::payload_storage_impl::PayloadStorageImpl;
+use super::{PayloadStorage, PayloadStorageRead};
+use crate::json_path::JsonPath;
 use crate::payload_json;
+use crate::types::{Payload, PayloadContainer};
 
 fn test_trait_impl<S: PayloadStorage>(open: impl Fn(&Path) -> S) {
     let dir = tempfile::tempdir().unwrap();
@@ -120,4 +123,56 @@ fn test_mmap_storage(#[values(false, true)] populate: bool) {
     test_trait_impl(|path| {
         PayloadStorageImpl::<MmapFile>::open_or_create(path.to_path_buf(), populate).unwrap()
     });
+}
+
+#[test]
+fn test_iter_field_matches_iter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage =
+        PayloadStorageImpl::<MmapFile>::open_or_create(dir.path().to_path_buf(), false).unwrap();
+    let _scope = ambient::test_guard();
+
+    // Offset 2 has no payload
+    let payloads = [
+        (
+            0,
+            payload_json! {"a": 1, "b": {"c": [1, 2], "d": "x"}, "e": [{"f": 1}, {"f": 2}]},
+        ),
+        (1, payload_json! {"b": null, "e": []}),
+        (3, payload_json! {}),
+        (
+            4,
+            payload_json! {"a": [1, 2, 3], "b": {"c": 3}, "a.b": true},
+        ),
+    ];
+    for (offset, payload) in &payloads {
+        storage.overwrite(*offset, payload).unwrap();
+    }
+
+    for path in ["a", "b", "b.c", "e[].f", "\"a.b\"", "missing"] {
+        let path = JsonPath::new(path);
+        let values = |payload: &Payload| -> Vec<Value> {
+            payload.get_value(&path).into_iter().cloned().collect()
+        };
+
+        let mut full = Vec::new();
+        storage
+            .iter(|offset, payload| {
+                full.push((offset, values(payload)));
+                Ok(true)
+            })
+            .unwrap();
+
+        let mut partial = Vec::new();
+        storage
+            .iter_field(&path.first_key, |offset, payload| {
+                assert!(payload.0.len() <= 1, "{path}");
+                partial.push((offset, values(payload)));
+                Ok(true)
+            })
+            .unwrap();
+
+        assert_eq!(full.len(), payloads.len());
+        assert_eq!(partial, full, "{path}");
+    }
 }

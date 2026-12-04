@@ -43,7 +43,7 @@ impl StructPayloadIndex {
             self.journaled,
         )?;
 
-        payload_storage.iter(|point_id, point_payload| {
+        payload_storage.iter_field(&field.first_key, |point_id, point_payload| {
             if id_tracker_borrow.is_deleted_point(point_id) {
                 return Ok(true);
             }
@@ -135,6 +135,13 @@ fn field_builders(
     // Bug: <https://github.com/qdrant/qdrant/issues/8723>
     builders.push(selector.null_builder(field, payload_schema, total_point_count)?);
 
+    // Payloads are read with only the top-level key of the field.
+    debug_assert!(
+        builders
+            .iter()
+            .all(|builder| builder.input_path(field).first_key == field.first_key)
+    );
+
     for index in &mut builders {
         index.init()?;
         if !journaled {
@@ -145,6 +152,8 @@ fn field_builders(
 }
 
 /// Builds without opening the segment; recording the indexes in its payload config is the caller's.
+///
+/// `on_payload` may see only the top-level key of `field`, see [`PayloadStorageRead::iter_field`].
 pub fn build_detached_field_indexes(
     dir: &Path,
     storage_type: StorageType,
@@ -172,7 +181,7 @@ pub fn build_detached_field_indexes(
         false,
     )?;
 
-    payload_storage.iter(|point_id, payload| {
+    payload_storage.iter_field(&field.first_key, |point_id, payload| {
         // Payload storage may hold slots past the id tracker's total that no point owns yet.
         if point_id as usize >= total_point_count || id_tracker.is_deleted_point(point_id) {
             return Ok(true);
