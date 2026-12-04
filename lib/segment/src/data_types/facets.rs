@@ -83,6 +83,29 @@ impl<'a> From<&'_ UuidIntType> for FacetValueRef<'a> {
     }
 }
 
+/// Hashes the same as the equal [`FacetValue`], so a map of owned values can be
+/// probed without allocating.
+impl indexmap::Equivalent<FacetValue> for FacetValueRef<'_> {
+    fn equivalent(&self, key: &FacetValue) -> bool {
+        match (self, key) {
+            (FacetValueRef::Keyword(a), FacetValue::Keyword(b)) => a == b,
+            (FacetValueRef::Int(a), FacetValue::Int(b)) => a == b,
+            (FacetValueRef::Uuid(a), FacetValue::Uuid(b)) => a == b,
+            (FacetValueRef::Bool(a), FacetValue::Bool(b)) => a == b,
+            (
+                FacetValueRef::Keyword(_)
+                | FacetValueRef::Int(_)
+                | FacetValueRef::Uuid(_)
+                | FacetValueRef::Bool(_),
+                FacetValue::Keyword(_)
+                | FacetValue::Int(_)
+                | FacetValue::Uuid(_)
+                | FacetValue::Bool(_),
+            ) => false,
+        }
+    }
+}
+
 #[derive(PartialOrd, Ord, PartialEq, Eq, Hash, Clone, Debug)]
 pub enum FacetValue {
     Keyword(String),
@@ -148,6 +171,47 @@ impl From<FacetValue> for ValueVariants {
             FacetValue::Int(i) => ValueVariants::Integer(i),
             FacetValue::Uuid(uuid) => ValueVariants::String(Uuid::from_u128(uuid).to_string()),
             FacetValue::Bool(b) => ValueVariants::Bool(b),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::*;
+
+    #[test]
+    fn test_facet_value_ref_hashes_like_owned() {
+        let hasher = ahash::RandomState::with_seeds(1, 2, 3, 4);
+        let values = [
+            (
+                FacetValueRef::Keyword(Cow::Borrowed("value")),
+                FacetValue::Keyword("value".to_string()),
+            ),
+            (
+                FacetValueRef::Keyword(Cow::Owned("value".to_string())),
+                FacetValue::Keyword("value".to_string()),
+            ),
+            (
+                FacetValueRef::Keyword(Cow::Borrowed("other")),
+                FacetValue::Keyword("other".to_string()),
+            ),
+            (FacetValueRef::Int(-7), FacetValue::Int(-7)),
+            (FacetValueRef::Int(8), FacetValue::Int(8)),
+            (FacetValueRef::Uuid(42), FacetValue::Uuid(42)),
+            (FacetValueRef::Uuid(43), FacetValue::Uuid(43)),
+            (FacetValueRef::Bool(true), FacetValue::Bool(true)),
+            (FacetValueRef::Bool(false), FacetValue::Bool(false)),
+        ];
+        for (value_ref, value) in &values {
+            assert_eq!(hasher.hash_one(value_ref), hasher.hash_one(value));
+            for (_, other) in &values {
+                assert_eq!(
+                    indexmap::Equivalent::equivalent(value_ref, other),
+                    value == other,
+                );
+            }
         }
     }
 }

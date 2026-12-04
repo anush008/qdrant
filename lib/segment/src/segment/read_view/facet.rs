@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::condition_checker::ConditionChecker;
 use common::iterator_ext::IteratorExt;
 use common::types::{DeferredBehavior, PointOffsetType};
+use indexmap::IndexMap;
 use itertools::Itertools;
 use roaring::RoaringBitmap;
 
@@ -310,7 +311,7 @@ where
         cardinality: &CardinalityEstimation,
         is_stopped: &AtomicBool,
     ) -> OperationResult<HashMap<FacetValue, usize>> {
-        let mut hits = HashMap::new();
+        let mut hits = IndexMap::<FacetValue, usize, ahash::RandomState>::default();
         let points = self.payload_index.iter_filtered_points(
             filter,
             cardinality,
@@ -318,12 +319,14 @@ where
             DeferredBehavior::VisibleOnly,
         )?;
         facet_index.for_points_values(points, |_point_id, iter| {
-            iter.for_each(|value| {
-                let value = value.to_owned();
-                *hits.entry(value).or_insert(0) += 1;
+            iter.for_each(|value| match hits.get_mut(&value) {
+                Some(count) => *count += 1,
+                None => {
+                    hits.insert(value.to_owned(), 1);
+                }
             });
         })?;
-        Ok(hits)
+        Ok(hits.into_iter().collect())
     }
 
     /// Iterate every value's posting and count the points passing `probe`.
