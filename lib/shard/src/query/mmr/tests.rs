@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use common::ambient;
+use common::types::PointOffsetType;
+use indexmap::IndexSet;
 use ordered_float::OrderedFloat;
+use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng};
 use rstest::rstest;
 use segment::data_types::vectors::{
     MultiDenseVectorInternal, VectorInternal, VectorStructInternal,
@@ -9,10 +13,13 @@ use segment::data_types::vectors::{
 use segment::types::{
     Distance, MultiVectorComparator, MultiVectorConfig, PointIdType, ScoredPoint, VectorNameBuf,
 };
+use segment::vector_storage::RawScorer;
 use sparse::common::sparse_vector::SparseVector;
 use strum::IntoEnumIterator;
 
-use super::mmr_from_points_with_vector;
+use super::{
+    candidate_scorers, create_volatile_storage, mmr_from_points_with_vector, relevance_similarities,
+};
 use crate::query::MmrInternal;
 
 /// Create a ScoredPoint with a dense vector attached.
@@ -365,4 +372,123 @@ fn test_mmr_multi_vector() {
         let multi_scored_points = multi_result.unwrap();
         assert_eq!(multi_scored_points.len(), 3);
     }
+}
+
+/// MMR as defined: every round compares each remaining candidate with every selected point.
+fn mmr_by_definition(
+    query_similarities: &[f32],
+    candidate_scorers: &[Box<dyn RawScorer + '_>],
+    lambda: f32,
+    limit: usize,
+) -> Vec<usize> {
+    let mut selected: Vec<usize> = Vec::new();
+    let mut remaining: IndexSet<usize, ahash::RandomState> =
+        (0..query_similarities.len()).collect();
+    while selected.len() < limit && !remaining.is_empty() {
+        let best = remaining
+            .iter()
+            .map(|&candidate| {
+                let max_similarity = selected
+                    .iter()
+                    .map(|&selected| {
+                        candidate_scorers[candidate]
+                            .score_point(selected as PointOffsetType)
+                            .unwrap()
+                    })
+                    .max_by_key(|&similarity| OrderedFloat(similarity))
+                    .unwrap_or(0.0);
+                let score = if selected.is_empty() {
+                    query_similarities[candidate]
+                } else {
+                    lambda * query_similarities[candidate] - (1.0 - lambda) * max_similarity
+                };
+                (candidate, score)
+            })
+            .max_by_key(|&(_candidate, score)| OrderedFloat(score))
+            .map(|(candidate, _score)| candidate)
+            .unwrap();
+        remaining.swap_remove(&best);
+        selected.push(best);
+    }
+    selected
+}
+
+/// Cosine on unnormalized stored vectors and MaxSim are not symmetric, so these cases also check
+/// the direction of each similarity.
+#[rstest]
+fn test_mmr_matches_definition(
+    #[values(0.0, 0.3, 0.7, 1.0)] lambda: f32,
+    #[values("dense", "sparse", "multi")] kind: &str,
+) {
+    let mut rng = SmallRng::seed_from_u64(42);
+    let mut random_vector =
+        |dim: usize| -> Vec<f32> { (0..dim).map(|_| rng.random_range(-1.0..1.0)).collect() };
+    let make = |random_vector: &mut dyn FnMut(usize) -> Vec<f32>| -> VectorInternal {
+        match kind {
+            "dense" => VectorInternal::Dense(random_vector(16)),
+            "sparse" => {
+                let values = random_vector(8);
+                let indices = (0..8u32)
+                    .map(|i| i * 3 + u32::from(values[i as usize] > 0.0))
+                    .collect();
+                VectorInternal::Sparse(SparseVector::new(indices, values).unwrap())
+            }
+            _ => VectorInternal::MultiDense(MultiDenseVectorInternal::new(random_vector(12), 4)),
+        }
+    };
+    let vectors: Vec<VectorInternal> = (0..200).map(|_| make(&mut random_vector)).collect();
+    let query = make(&mut random_vector);
+    let distance = if kind == "sparse" {
+        Distance::Dot
+    } else {
+        Distance::Cosine
+    };
+    let multivector_config = MultiVectorConfig {
+        comparator: MultiVectorComparator::MaxSim,
+    };
+    let limit = 30;
+
+    let points: Vec<ScoredPoint> = (0..vectors.len() as u64)
+        .zip(&vectors)
+        .map(|(id, vector)| ScoredPoint {
+            id: id.into(),
+            version: 0,
+            score: 0.0,
+            payload: None,
+            vector: Some(VectorStructInternal::Named(HashMap::from([(
+                String::new(),
+                vector.clone(),
+            )]))),
+            shard_key: None,
+            order_value: None,
+            location: None,
+        })
+        .collect();
+    let mmr = MmrInternal {
+        vector: query.clone(),
+        using: VectorNameBuf::from(""),
+        lambda: OrderedFloat(lambda),
+        candidates_limit: points.len(),
+    };
+
+    let selected_ids: Vec<PointIdType> = ambient::test(|| {
+        mmr_from_points_with_vector(points, mmr, distance, Some(multivector_config), limit)
+    })
+    .unwrap()
+    .into_iter()
+    .map(|point| point.id)
+    .collect();
+
+    let expected_ids: Vec<PointIdType> = ambient::test(|| {
+        let storage =
+            create_volatile_storage(&vectors, distance, Some(multivector_config)).unwrap();
+        let query_similarities = relevance_similarities(&storage, query).unwrap();
+        let scorers = candidate_scorers(&storage, vectors.clone()).unwrap();
+        mmr_by_definition(&query_similarities, &scorers, lambda, limit)
+            .into_iter()
+            .map(|index| (index as u64).into())
+            .collect()
+    });
+
+    assert_eq!(selected_ids, expected_ids);
 }
