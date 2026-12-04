@@ -472,6 +472,44 @@ impl<'a, W: Weight> CompressedPostingListIterator<'a, W> {
 
         Some(self.next_from(result))
     }
+
+    /// Move past the elements below `record_id` in the current chunk, or in
+    /// the remainders, with one binary search instead of a peek per element.
+    ///
+    /// It stops at the end of the current chunk: the caller peeks from there.
+    /// The skipped elements are metered as reads, as peeking at them would.
+    fn advance_below(&mut self, record_id: PointOffsetType) {
+        let pos = self.pos.0;
+        let chunk_index = pos / CHUNK_SIZE;
+        let skipped = if chunk_index < self.list.chunks_len() {
+            if !self.unpacked {
+                self.list
+                    .decompress_chunk(chunk_index, &mut self.decompressed_chunk);
+                self.unpacked = true;
+            }
+            let skipped =
+                self.decompressed_chunk[pos % CHUNK_SIZE..].partition_point(|&id| id < record_id);
+            HwMetric::VectorIoRead.bump(skipped * size_of::<W>() * self.list.vector_io_read_unit);
+            if skipped > 0 && (pos + skipped).is_multiple_of(CHUNK_SIZE) {
+                self.unpacked = false;
+            }
+            skipped
+        } else {
+            let remainders = self
+                .list
+                .remainders
+                .get(pos - self.list.chunks_len() * CHUNK_SIZE..)
+                .unwrap_or_default();
+            let skipped = remainders.partition_point(|element| element.record_id < record_id);
+            HwMetric::VectorIoRead.bump(
+                skipped * size_of::<GenericPostingElement<W>>() * self.list.vector_io_read_unit,
+            );
+            skipped
+        };
+        if skipped > 0 {
+            self.pos = (pos + skipped, None);
+        }
+    }
 }
 
 impl<W: Weight> PostingListIter for CompressedPostingListIterator<'_, W> {
@@ -565,6 +603,8 @@ impl<W: Weight> PostingListIter for CompressedPostingListIterator<'_, W> {
                 self.unpacked = false;
             }
         };
+
+        self.advance_below(record_id);
 
         while let Some(current_element) = self.peek() {
             // Save the current element to avoid further peeking
@@ -766,6 +806,51 @@ mod tests {
                         },
                     );
                     assert_eq!(data, &case[CASES[i]..CASES[j]]);
+                }
+            }
+        }
+    }
+
+    /// `skip_to` with ascending probes lands where a walk one element at a
+    /// time does, across chunk ends and the remainders.
+    #[test]
+    fn test_skip_to() {
+        use rand::rngs::StdRng;
+        use rand::{RngExt as _, SeedableRng as _};
+
+        let _scope = ambient::test_guard();
+        let mut rng = StdRng::seed_from_u64(42);
+
+        for count in [1, 64, 127, 128, 129, 320, 1000] {
+            // Gaps between the ids, so that probes also miss.
+            let case: Vec<(PointOffsetType, DimWeight)> = (0..count)
+                .map(|i| (i as PointOffsetType * 3 + 10, i as DimWeight))
+                .collect();
+            let list = CompressedPostingList::<f32>::from(case.clone());
+
+            for max_step in [1, 2, 5, 50, 400, 4000] {
+                let mut iter = list.iter();
+                // Position of the walk: the first element not below the probes so far.
+                let mut position = 0;
+                let mut probe = 0;
+                while probe < count as PointOffsetType * 3 + 20 {
+                    probe += rng.random_range(1..=max_step);
+                    while position < case.len() && case[position].0 < probe {
+                        position += 1;
+                    }
+
+                    let found = iter.skip_to(probe);
+                    let expected = case.get(position).filter(|(id, _)| *id == probe);
+                    assert_eq!(
+                        found.map(|e| (e.record_id, e.weight)),
+                        expected.copied(),
+                        "count {count}, probe {probe}",
+                    );
+                    assert_eq!(iter.len_to_end(), case.len() - position);
+                    assert_eq!(
+                        iter.peek().map(|e| e.record_id),
+                        case.get(position).map(|(id, _)| *id),
+                    );
                 }
             }
         }

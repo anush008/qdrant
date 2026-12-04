@@ -34,6 +34,7 @@ mod prof;
 const NUM_QUERIES: usize = 2048;
 const MAX_SPARSE_DIM: usize = 30_000;
 const TOP: usize = 10;
+const PLAIN_SEARCH_POINTS: usize = 5_000;
 
 pub fn bench_search(c: &mut Criterion) {
     bench_uniform_random(c, "random-50k", 50_000);
@@ -214,6 +215,42 @@ fn run_bench2(
                 SearchContext::new(vec, TOP, index, &mut scratch, &stopped, 1)
                     .unwrap()
                     .search(&|_| true)
+            },
+            criterion::BatchSize::SmallInput,
+        )
+    });
+
+    // Plain search scores the points of a small filter one by one. Use as many
+    // points as it takes at most (`DEFAULT_SPARSE_FULL_SCAN_THRESHOLD`).
+    let mut rnd = SmallRng::seed_from_u64(42);
+    let plain_ids = rand::seq::index::sample(&mut rnd, index.vector_count(), PLAIN_SEARCH_POINTS)
+        .into_iter()
+        .map(|id| id as PointOffsetType)
+        .collect_vec();
+
+    let mut it = query_vectors.iter().cycle();
+    group.bench_function("plain-basic", |b| {
+        b.iter_batched(
+            || it.next().unwrap().clone().into_remapped(),
+            |vec| {
+                let mut scratch = pool.get();
+                SearchContext::new(vec, TOP, index, &mut scratch, &stopped, 1)
+                    .unwrap()
+                    .plain_search(&plain_ids)
+            },
+            criterion::BatchSize::SmallInput,
+        )
+    });
+
+    let mut it = hottest_query_vectors.iter().cycle();
+    group.bench_function("plain-hottest", |b| {
+        b.iter_batched(
+            || it.next().unwrap().clone(),
+            |vec| {
+                let mut scratch = pool.get();
+                SearchContext::new(vec, TOP, index, &mut scratch, &stopped, 1)
+                    .unwrap()
+                    .plain_search(&plain_ids)
             },
             criterion::BatchSize::SmallInput,
         )
