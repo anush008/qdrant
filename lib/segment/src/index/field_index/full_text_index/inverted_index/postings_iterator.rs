@@ -1,6 +1,6 @@
 use common::types::PointOffsetType;
 use itertools::{Either, Itertools};
-use posting_list::{PostingIterator, PostingListView, PostingValue};
+use posting_list::{PostingIterator, PostingLenIterator, PostingListView, PostingValue};
 
 use super::posting_list::PostingList;
 use crate::index::field_index::full_text_index::inverted_index::positions::{
@@ -34,7 +34,7 @@ pub fn merge_postings_iterator<'a>(
         .dedup()
 }
 
-pub fn intersect_compressed_postings_iterator<'a, V: PostingValue + 'a>(
+pub fn intersect_compressed_postings_iterator<'a, V: PostingIds + 'a>(
     mut postings: Vec<PostingListView<'a, V>>,
     is_active: impl Fn(PointOffsetType) -> bool + 'a,
 ) -> impl Iterator<Item = PointOffsetType> + 'a {
@@ -44,44 +44,81 @@ pub fn intersect_compressed_postings_iterator<'a, V: PostingValue + 'a>(
         .min_by_key(|(_idx, posting)| posting.len())
         .map(|(idx, _posting)| idx)
         .unwrap();
-    let smallest_posting = postings.remove(smallest_posting_idx);
-    let smallest_posting_iterator = smallest_posting.into_iter();
+    let mut smallest_posting = V::ids(postings.remove(smallest_posting_idx));
 
-    let mut posting_iterators = postings
-        .into_iter()
-        .map(PostingListView::into_iter)
-        .collect::<Vec<_>>();
+    let mut posting_iterators = postings.into_iter().map(V::ids).collect::<Vec<_>>();
 
-    smallest_posting_iterator
-        .map(|elem| elem.id)
-        .filter(move |id| {
-            is_active(*id)
-                && posting_iterators.iter_mut().all(|posting_iterator| {
-                    // Custom "contains" check, which leverages the fact that smallest posting is sorted,
-                    // so the next id that must be in all postings is strictly greater than the previous one.
-                    //
-                    // This means that the other iterators can remember the last id they returned to avoid extra work
-                    posting_iterator
-                        // potential optimization: Make posting iterator of just ids, without values (a.k.a. positions).
-                        //                         We are discarding them here, thus unnecessarily reading them from the tails of the posting lists.
-                        .advance_until_greater_or_equal(*id)
-                        .is_some_and(|elem| elem.id == *id)
-                })
-        })
+    std::iter::from_fn(move || smallest_posting.next_id()).filter(move |id| {
+        is_active(*id)
+            && posting_iterators.iter_mut().all(|posting_iterator| {
+                // Custom "contains" check, which leverages the fact that smallest posting is sorted,
+                // so the next id that must be in all postings is strictly greater than the previous one.
+                //
+                // This means that the other iterators can remember the last id they returned to avoid extra work
+                posting_iterator.seek(*id) == Some(*id)
+            })
+    })
 }
 
-pub fn merge_compressed_postings_iterator<'a, V: PostingValue + 'a>(
+pub fn merge_compressed_postings_iterator<'a, V: PostingIds + 'a>(
     postings: Vec<PostingListView<'a, V>>,
     is_active: impl Fn(PointOffsetType) -> bool + 'a,
 ) -> impl Iterator<Item = PointOffsetType> + 'a {
     postings
         .into_iter()
-        // potential optimization: Make posting iterator of just ids, without values (a.k.a. positions).
-        //                         We are discarding them here, thus unnecessarily reading them from the tails of the posting lists.
-        .map(|view| view.into_iter().map(|elem| elem.id))
+        .map(|view| {
+            let mut ids = V::ids(view);
+            std::iter::from_fn(move || ids.next_id())
+        })
         .kmerge_by(|a, b| a < b)
         .dedup()
         .filter(move |id| is_active(*id))
+}
+
+/// Posting values whose ids can be read without the values.
+pub trait PostingIds: PostingValue {
+    fn ids(posting: PostingListView<'_, Self>) -> impl SeekId + '_;
+}
+
+impl PostingIds for () {
+    /// The values are empty, so reading them costs nothing.
+    fn ids(posting: PostingListView<'_, Self>) -> impl SeekId + '_ {
+        posting.into_iter()
+    }
+}
+
+impl PostingIds for Positions {
+    /// Skips the positions instead of decoding them.
+    fn ids(posting: PostingListView<'_, Self>) -> impl SeekId + '_ {
+        posting.len_iter()
+    }
+}
+
+pub trait SeekId {
+    fn next_id(&mut self) -> Option<PointOffsetType>;
+
+    /// The first id at or after `id`, without moving past it.
+    fn seek(&mut self, id: PointOffsetType) -> Option<PointOffsetType>;
+}
+
+impl<V: PostingValue> SeekId for PostingIterator<'_, V> {
+    fn next_id(&mut self) -> Option<PointOffsetType> {
+        self.next().map(|elem| elem.id)
+    }
+
+    fn seek(&mut self, id: PointOffsetType) -> Option<PointOffsetType> {
+        self.advance_until_greater_or_equal(id).map(|elem| elem.id)
+    }
+}
+
+impl<V: PostingValue> SeekId for PostingLenIterator<'_, V> {
+    fn next_id(&mut self) -> Option<PointOffsetType> {
+        self.next().map(|elem| elem.id)
+    }
+
+    fn seek(&mut self, id: PointOffsetType) -> Option<PointOffsetType> {
+        self.advance_until_greater_or_equal(id).map(|elem| elem.id)
+    }
 }
 
 /// Returns an iterator over the points that match the given phrase query.
@@ -222,5 +259,63 @@ mod tests {
         let res = merged.collect::<Vec<_>>();
 
         assert_eq!(res, vec![2, 5]);
+    }
+
+    #[test]
+    fn test_compressed_postings_iterators_match_reference() {
+        // Long enough for full chunks and a remainder, with dense and sparse lists
+        let lists: [Vec<PointOffsetType>; 3] = [
+            (0..1000)
+                .filter(|id: &PointOffsetType| !id.is_multiple_of(3))
+                .collect(),
+            (0..1000)
+                .filter(|id: &PointOffsetType| id.is_multiple_of(7))
+                .collect(),
+            (0..1000)
+                .filter(|id: &PointOffsetType| id.is_multiple_of(2))
+                .collect(),
+        ];
+        let is_active = |id: PointOffsetType| !id.is_multiple_of(5);
+        let expected = |matches: fn(&[Vec<PointOffsetType>], PointOffsetType) -> bool| {
+            (0..1000)
+                .filter(|&id| is_active(id) && matches(&lists, id))
+                .collect::<Vec<_>>()
+        };
+        let intersection = expected(|lists, id| lists.iter().all(|list| list.contains(&id)));
+        let union = expected(|lists, id| lists.iter().any(|list| list.contains(&id)));
+
+        let ids: Vec<IdsPostingList> = lists
+            .iter()
+            .map(|list| list.iter().map(|&id| (id, ())).collect())
+            .collect();
+        let positions: Vec<posting_list::PostingList<Positions>> = lists
+            .iter()
+            .map(|list| {
+                list.iter()
+                    .map(|&id| {
+                        let mut positions = Positions::default();
+                        positions.push(id);
+                        positions.push(id + 1);
+                        (id, positions)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let ids_views = || ids.iter().map(|posting| posting.view()).collect();
+        let positions_views = || positions.iter().map(|posting| posting.view()).collect();
+        let intersect_ids: Vec<_> =
+            intersect_compressed_postings_iterator(ids_views(), is_active).collect();
+        let intersect_positions: Vec<_> =
+            intersect_compressed_postings_iterator(positions_views(), is_active).collect();
+        let merge_ids: Vec<_> =
+            merge_compressed_postings_iterator(ids_views(), is_active).collect();
+        let merge_positions: Vec<_> =
+            merge_compressed_postings_iterator(positions_views(), is_active).collect();
+
+        assert_eq!(intersect_ids, intersection);
+        assert_eq!(intersect_positions, intersection);
+        assert_eq!(merge_ids, union);
+        assert_eq!(merge_positions, union);
     }
 }

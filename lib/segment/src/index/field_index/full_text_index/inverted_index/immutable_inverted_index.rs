@@ -25,7 +25,7 @@ use super::on_disk_inverted_index::{
 };
 use super::positions::Positions;
 use super::postings_iterator::{
-    intersect_compressed_postings_iterator, merge_compressed_postings_iterator,
+    PostingIds, intersect_compressed_postings_iterator, merge_compressed_postings_iterator,
 };
 use super::term_frequencies::{self, TermFrequencies};
 use super::{Document, InvertedIndex, ParsedQuery, TokenId, TokenSet};
@@ -106,7 +106,7 @@ impl ImmutableInvertedIndex {
                 .is_some_and(|x| *x > 0)
         };
 
-        fn intersection<'a, V: PostingValue>(
+        fn intersection<'a, V: PostingIds>(
             postings: &'a [PostingList<V>],
             tokens: TokenSet,
             filter: impl Fn(PointOffsetType) -> bool + 'a,
@@ -152,7 +152,7 @@ impl ImmutableInvertedIndex {
                 .is_some_and(|x| *x > 0)
         };
 
-        fn merge<'a, V: PostingValue>(
+        fn merge<'a, V: PostingIds>(
             postings: &'a [PostingList<V>],
             tokens: TokenSet,
             is_active: impl Fn(PointOffsetType) -> bool + 'a,

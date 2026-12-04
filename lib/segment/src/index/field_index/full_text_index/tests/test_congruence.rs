@@ -395,18 +395,18 @@ fn test_congruence(
                     assert_eq!(matched, index_b.check_match(&query_b, point_id).unwrap());
                     assert_eq!(Some(matched), batch_a[point_id as usize]);
                 }
-            }
 
-            assert_eq!(
-                index_a
-                    .filter_query(parsed_query_a)
-                    .unwrap()
-                    .collect::<HashSet<_>>(),
-                index_b
-                    .filter_query(parsed_query_b)
-                    .unwrap()
-                    .collect::<HashSet<_>>(),
-            );
+                assert_eq!(
+                    index_a
+                        .filter_query(query_a)
+                        .unwrap()
+                        .collect::<HashSet<_>>(),
+                    index_b
+                        .filter_query(query_b)
+                        .unwrap()
+                        .collect::<HashSet<_>>(),
+                );
+            }
         }
 
         if phrase_matching {

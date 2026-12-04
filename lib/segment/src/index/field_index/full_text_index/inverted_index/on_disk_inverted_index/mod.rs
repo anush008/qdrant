@@ -27,7 +27,7 @@ use super::mutable_inverted_index::MutableInvertedIndex;
 use super::on_disk_inverted_index::on_disk_postings_enum::OnDiskPostingsEnum;
 use super::positions::Positions;
 use super::postings_iterator::{
-    intersect_compressed_postings_iterator, merge_compressed_postings_iterator,
+    PostingIds, intersect_compressed_postings_iterator, merge_compressed_postings_iterator,
 };
 use super::term_frequencies::{OnDiskTermFrequencies, TermFrequencyList};
 use super::{InvertedIndex, ParsedQuery, TokenId, TokenSet};
@@ -399,7 +399,7 @@ impl<S: UniversalRead> OnDiskInvertedIndex<S> {
         tokens: TokenSet,
         sink: &mut impl PointSink,
     ) -> OperationResult<()> {
-        fn intersection<V: ZerocopyPostingValue, S: UniversalRead>(
+        fn intersection<V: ZerocopyPostingValue + PostingIds, S: UniversalRead>(
             index: &OnDiskInvertedIndex<S>,
             postings: &OnDiskPostings<V, S>,
             tokens: TokenSet,
@@ -488,7 +488,7 @@ impl<S: UniversalRead> OnDiskInvertedIndex<S> {
         // in case of immutable index, deleted documents are still in the postings
         let is_active = move |idx| self.is_active(idx);
 
-        fn merge<V: ZerocopyPostingValue, S: UniversalRead>(
+        fn merge<V: ZerocopyPostingValue + PostingIds, S: UniversalRead>(
             postings: &OnDiskPostings<V, S>,
             tokens: TokenSet,
             is_active: impl Fn(PointOffsetType) -> bool,
