@@ -17,8 +17,13 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 mockito = { workspace = true }
 rand = { workspace = true }
+
+[[bench]]
+name = "bm25_inference"
+harness = false
 
 [lints]
 workspace = true

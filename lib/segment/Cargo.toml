@@ -141,6 +141,10 @@ name = "vector_search"
 harness = false
 
 [[bench]]
+name = "feedback_query"
+harness = false
+
+[[bench]]
 name = "turbo_vector_search"
 harness = false
 
@@ -154,6 +158,10 @@ harness = false
 
 [[bench]]
 name = "read_payloads"
+harness = false
+
+[[bench]]
+name = "retrieve_payload_fields"
 harness = false
 
 [[bench]]
@@ -189,11 +197,23 @@ name = "map_benchmark"
 harness = false
 
 [[bench]]
+name = "map_index_filter"
+harness = false
+
+[[bench]]
 name = "boolean_filtering"
 harness = false
 
 [[bench]]
+name = "null_index_filter"
+harness = false
+
+[[bench]]
 name = "numeric_index_check_values"
+harness = false
+
+[[bench]]
+name = "payload_index_build"
 harness = false
 
 [[bench]]
@@ -213,6 +233,10 @@ name = "multi_vector_search"
 harness = false
 
 [[bench]]
+name = "multi_vector_output"
+harness = false
+
+[[bench]]
 name = "metrics"
 harness = false
 
@@ -222,6 +246,10 @@ harness = false
 
 [[bench]]
 name = "nested_filtering"
+harness = false
+
+[[bench]]
+name = "full_text_filter"
 harness = false
 
 [[bench]]
@@ -237,11 +265,19 @@ name = "segment_info"
 harness = false
 
 [[bench]]
+name = "delete_points"
+harness = false
+
+[[bench]]
 name = "hnsw_incremental_build"
 harness = false
 
 [[bench]]
 name = "facets"
+harness = false
+
+[[bench]]
+name = "map_index_facet_counts"
 harness = false
 
 [[bench]]

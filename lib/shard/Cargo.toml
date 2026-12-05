@@ -67,3 +67,7 @@ harness = false
 [[bench]]
 name = "raw_payload_transfer"
 harness = false
+
+[[bench]]
+name = "mmr"
+harness = false

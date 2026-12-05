@@ -49,6 +49,10 @@ const ZIPF_KEY: &str = "uuid_zipf";
 /// filtering: a `rand < f` range condition matches a fraction `f` of points,
 /// so filter restrictiveness is directly tunable.
 const RAND_KEY: &str = "rand";
+/// Keyword field with [`BRAND_CARDINALITY`] unique values, assigned uniformly
+/// at random, used for filtering: one value matches 5% of points.
+const BRAND_KEY: &str = "brand";
+const BRAND_CARDINALITY: usize = 20;
 
 /// Fraction of points matched by the selective filter, a conjunction of a
 /// `category` keyword match and a `rand` range
@@ -63,8 +67,8 @@ fn uuid_str(n: u64) -> String {
 }
 
 /// Build a single segment holding three facet fields (a low-cardinality
-/// keyword field plus two differently-distributed UUID fields) and a
-/// uniformly-distributed numeric field to filter on.
+/// keyword field plus two differently-distributed UUID fields), and two fields
+/// to filter on: a uniformly-distributed numeric field and a keyword field.
 ///
 /// Vectors are irrelevant to faceting, so every point gets the same trivial
 /// 1-dimensional vector just to register the point in the segment.
@@ -92,12 +96,14 @@ fn build_facet_segment(path: &Path) -> Segment {
         let uniform_idx = rng.random_range(0..uniform_cardinality) as u64;
         let zipf_idx = zipf.sample(&mut rng) as u64;
         let rand_val = rng.random_range(0.0..1.0);
+        let brand_idx = rng.random_range(0..BRAND_CARDINALITY);
 
         let payload = payload_json! {
             CATEGORY_KEY: format!("cat_{category_idx}"),
             UNIFORM_KEY: uuid_str(uniform_idx),
             ZIPF_KEY: uuid_str(zipf_idx),
             RAND_KEY: rand_val,
+            BRAND_KEY: format!("brand_{brand_idx}"),
         };
         segment
             .set_full_payload(OP_NUM, point_id, &payload)
@@ -110,6 +116,7 @@ fn build_facet_segment(path: &Path) -> Segment {
         (UNIFORM_KEY, PayloadSchemaType::Uuid),
         (ZIPF_KEY, PayloadSchemaType::Uuid),
         (RAND_KEY, PayloadSchemaType::Float),
+        (BRAND_KEY, PayloadSchemaType::Keyword),
     ] {
         segment
             .create_field_index(
@@ -170,9 +177,18 @@ const KEYS: [(&str, &str); 3] = [
 ];
 
 /// Filters to benchmark each key against, paired with a short label.
-fn filters() -> [(&'static str, Option<Filter>); 3] {
+fn filters() -> [(&'static str, Option<Filter>); 4] {
     [
         ("no-filter", None),
+        (
+            "keyword-filter",
+            Some(Filter::new_must(Condition::Field(
+                FieldCondition::new_match(
+                    JsonPath::new(BRAND_KEY),
+                    Match::new_value(ValueVariants::String("brand_0".to_string())),
+                ),
+            ))),
+        ),
         (
             "selective-filter",
             Some(category_and_range_filter(SELECTIVE_FRACTION)),
@@ -184,16 +200,19 @@ fn filters() -> [(&'static str, Option<Filter>); 3] {
 /// Covers all six paths of `approximate_facet`.
 ///
 /// The sampling strategy is picked iff the field's unique-value count exceeds
-/// `limit * OVERSAMPLE_FACTOR` (10 * 10 = 100 here), so `low-card` (50
-/// uniques) takes the full strategy while the UUID fields (>=100k uniques)
-/// take the sampling one. Within each strategy, a filtered request iterates
-/// the filter when its selectivity is below `ITER_FILTER_INDEX_SELECTIVITY`
-/// (30%), and otherwise iterates the facet index probing the filter:
+/// the sample target, `max(1000, limit * OVERSAMPLE_FACTOR)` (1000 here), so
+/// `low-card` (50 uniques) takes the full strategy while the UUID fields
+/// (`zipf` about 80k uniques, `uniform` about 520k) take the sampling one,
+/// unless a selective filter would make random draws too expensive. Within
+/// each strategy, a filtered request iterates the filter when its selectivity
+/// is below `ITER_FILTER_INDEX_SELECTIVITY` (10%), and otherwise iterates the
+/// facet index probing the filter:
 ///
-/// | facet key      | no-filter        | selective-filter | broad-filter |
-/// |----------------|------------------|------------------|--------------|
-/// | low-card       | counts per value | filter iter      | facet iter   |
-/// | uniform / zipf | sample + counts  | filter iter      | facet iter   |
+/// | facet key | no-filter        | keyword-filter       | selective-filter | broad-filter        |
+/// |-----------|------------------|----------------------|------------------|---------------------|
+/// | low-card  | counts per value | filter iter          | filter iter      | facet iter          |
+/// | uniform   | sample + counts  | sample + filter iter | filter iter      | sample + facet iter |
+/// | zipf      | sample + counts  | filter iter          | filter iter      | sample + facet iter |
 ///
 /// The selective filter includes a `category` match, which is also the
 /// low-card facet key, so the `low-card/selective-filter` case counts a
