@@ -111,6 +111,11 @@ pub fn serialize_graph_links<W: Write + Seek>(
 
         iter.try_for_each(|id| {
             let mut raw_links = std::mem::take(&mut edges[id as usize][level]);
+            // Only the compressed format skips the repeats that pad the main links, see
+            // `append_merged_links` in `graph_layers_builder`.
+            if !matches!(format_param, GraphLinksFormatParam::Compressed) {
+                raw_links.dedup();
+            }
             match format_param {
                 GraphLinksFormatParam::Plain => {
                     writer.write_all(raw_links.as_bytes())?;

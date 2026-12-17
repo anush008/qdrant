@@ -108,6 +108,32 @@ pub trait GraphLayersBase {
     /// Get M based on current level
     fn get_m(&self, level: usize) -> usize;
 
+    /// Like [`Self::for_each_link`], without the links of payload blocks: those only help
+    /// searches with filters.
+    fn for_each_main_link<F>(&self, point_id: PointOffsetType, level: usize, f: F)
+    where
+        F: FnMut(PointOffsetType),
+    {
+        self.for_each_link(point_id, level, f);
+    }
+
+    /// The links a search through `points_scorer` follows.
+    fn for_each_search_link<F>(
+        &self,
+        point_id: PointOffsetType,
+        level: usize,
+        points_scorer: &FilteredScorer,
+        f: F,
+    ) where
+        F: FnMut(PointOffsetType),
+    {
+        if points_scorer.filters().is_unfiltered() {
+            self.for_each_main_link(point_id, level, f);
+        } else {
+            self.for_each_link(point_id, level, f);
+        }
+    }
+
     /// Beam search for closest points within a single graph layer.
     ///
     /// See [module docs](self) for comparison with other search functions.
@@ -133,7 +159,7 @@ pub trait GraphLayersBase {
             }
 
             points_ids.clear();
-            self.for_each_link(candidate.idx, level, |link| {
+            self.for_each_search_link(candidate.idx, level, points_scorer, |link| {
                 if !visited_list.check(link) {
                     points_ids.push(link);
                 }
@@ -317,7 +343,7 @@ pub trait GraphLayersBase {
             changed = false;
 
             links.clear();
-            self.for_each_link(current_point.idx, level, |link| {
+            self.for_each_search_link(current_point.idx, level, points_scorer, |link| {
                 links.push(link);
             });
 
@@ -483,6 +509,13 @@ impl GraphLayersBase for GraphLayers {
         F: FnMut(PointOffsetType),
     {
         self.links.links(point_id, level).for_each(f);
+    }
+
+    fn for_each_main_link<F>(&self, point_id: PointOffsetType, level: usize, f: F)
+    where
+        F: FnMut(PointOffsetType),
+    {
+        self.links.main_links(point_id, level).for_each(f);
     }
 
     fn try_for_each_link<F>(
@@ -1049,7 +1082,7 @@ mod tests {
         assert_eq!(main_entry.level, num_levels);
 
         let total_links_0 = (0..num_vectors)
-            .map(|i| graph_layers.links.links(i as PointOffsetType, 0).len())
+            .map(|i| graph_layers.links.links(i as PointOffsetType, 0).count())
             .sum::<usize>();
 
         eprintln!("total_links_0 = {total_links_0:#?}");
