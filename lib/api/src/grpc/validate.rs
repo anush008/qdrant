@@ -586,15 +586,18 @@ pub fn validate_sparse_datatype(datatype: &i32) -> Result<(), ValidationError> {
     let Ok(datatype) = grpc::Datatype::try_from(*datatype) else {
         return Ok(());
     };
-    match datatype {
-        grpc::Datatype::Turbo4 => Err(common::validation::sparse_turbo4_unsupported_error()),
-        grpc::Datatype::Turbo8 => Err(common::validation::sparse_turbo8_unsupported_error()),
-        grpc::Datatype::Turbo16 => Err(common::validation::sparse_turbo16_unsupported_error()),
+    let name = match datatype {
+        grpc::Datatype::Turbo1 => "turbo1",
+        grpc::Datatype::Turbo2 => "turbo2",
+        grpc::Datatype::Turbo4 => "turbo4",
+        grpc::Datatype::Turbo8 => "turbo8",
+        grpc::Datatype::Turbo16 => "turbo16",
         grpc::Datatype::Default
         | grpc::Datatype::Float32
         | grpc::Datatype::Uint8
-        | grpc::Datatype::Float16 => Ok(()),
-    }
+        | grpc::Datatype::Float16 => return Ok(()),
+    };
+    Err(common::validation::sparse_turbo_unsupported_error(name))
 }
 
 /// Validate that the timestamp is within the range specified in the protobuf docs.
