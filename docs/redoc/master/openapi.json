@@ -7396,6 +7396,8 @@
           "float32",
           "uint8",
           "float16",
+          "turbo1",
+          "turbo2",
           "turbo4",
           "turbo8",
           "turbo16"
@@ -13365,6 +13367,8 @@
           "float32",
           "float16",
           "uint8",
+          "turbo1",
+          "turbo2",
           "turbo4",
           "turbo8",
           "turbo16"

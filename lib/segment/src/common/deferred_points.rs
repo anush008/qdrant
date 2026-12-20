@@ -44,22 +44,25 @@ pub fn deferred_point_offset(
 ) -> PointOffsetType {
     const MULTIVECTOR_SIZE: usize = 16;
 
-    let element_bytes = match datatype {
-        Some(VectorStorageDatatype::Float16) => 2,
-        Some(VectorStorageDatatype::Uint8) => 1,
+    let element_bits = match datatype {
+        Some(VectorStorageDatatype::Float16) => 16,
+        Some(VectorStorageDatatype::Uint8) => 8,
+        Some(VectorStorageDatatype::Turbo1) => 1,
+        Some(VectorStorageDatatype::Turbo2) => 2,
         // Placeholder: Turbo4 is ~0.5 byte/dim + per-row scale.
         // Mirroring Uint8 (1 byte) until accurate accounting is implemented.
-        Some(VectorStorageDatatype::Turbo4) => 1,
-        Some(VectorStorageDatatype::Turbo8) => 1,
-        Some(VectorStorageDatatype::Turbo16) => 2,
-        Some(VectorStorageDatatype::Float32) | None => 4,
+        Some(VectorStorageDatatype::Turbo4) => 8,
+        Some(VectorStorageDatatype::Turbo8) => 8,
+        Some(VectorStorageDatatype::Turbo16) => 16,
+        Some(VectorStorageDatatype::Float32) | None => 32,
     };
 
-    let vector_bytes = if is_multivector {
-        element_bytes * dim * MULTIVECTOR_SIZE
+    let vector_bits = if is_multivector {
+        element_bits * dim * MULTIVECTOR_SIZE
     } else {
-        element_bytes * dim
+        element_bits * dim
     };
+    let vector_bytes = vector_bits.div_ceil(u8::BITS as usize);
 
     let deferred_from = threshold_bytes.div_ceil(vector_bytes);
     PointOffsetType::try_from(deferred_from).unwrap_or(PointOffsetType::MAX)
