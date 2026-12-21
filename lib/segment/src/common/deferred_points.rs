@@ -57,12 +57,12 @@ pub fn deferred_point_offset(
         Some(VectorStorageDatatype::Float32) | None => 32,
     };
 
-    let vector_bits = if is_multivector {
-        element_bits * dim * MULTIVECTOR_SIZE
+    let vector_bytes = (element_bits * dim).div_ceil(u8::BITS as usize);
+    let vector_bytes = if is_multivector {
+        vector_bytes * MULTIVECTOR_SIZE
     } else {
-        element_bits * dim
+        vector_bytes
     };
-    let vector_bytes = vector_bits.div_ceil(u8::BITS as usize);
 
     let deferred_from = threshold_bytes.div_ceil(vector_bytes);
     PointOffsetType::try_from(deferred_from).unwrap_or(PointOffsetType::MAX)
